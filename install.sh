@@ -1,12 +1,12 @@
 #!/bin/sh
-# GeoSite Studio 2.2.0-r1 for OpenWrt 25.12 / LuCI / Podkop
+# GeoSite Studio 2.2.0-r2 for OpenWrt 25.12 / LuCI / Podkop
 set -eu
 fail() { printf '%s\n' "$*" >&2; exit 1; }
 
 install_geosite_studio() {
-    pkg='luci-app-geosite-studio-2.2.0-r1.apk'
+    pkg='luci-app-geosite-studio-2.2.0-r2.apk'
     url="https://raw.githubusercontent.com/user4415/luci-app-geosite-studio/main/packages/$pkg"
-    digest='8fc5fd4450919ddfcd1db1537d72865d7413d9e42897f1c07736f86fcf8dd91b'
+    digest='32868652ca21dab94d64c3b935e88c297172ad77f2ebaa6e9d3292505201d127'
     [ "$(id -u)" = 0 ] || fail 'Войдите на роутер по SSH как root.'
     [ -f /etc/openwrt_release ] || fail 'Нужна система OpenWrt.'
     for tool in apk uci wget sha256sum mktemp; do
@@ -14,7 +14,10 @@ install_geosite_studio() {
     done
     [ -s /etc/config/podkop ] && [ -x /etc/init.d/podkop ] && [ -x /etc/init.d/rpcd ] || fail 'Сначала установите и настройте Podkop и LuCI.'
     apk info -e luci-base >/dev/null 2>&1 || fail 'Не установлен luci-base.'
-    apk info -e podkop >/dev/null 2>&1 || fail 'Пакет podkop не найден в базе apk.'
+    # A working Podkop can be installed outside apk or packaged under another name.
+    if [ ! -x /usr/bin/podkop ] && ! command -v podkop >/dev/null 2>&1; then
+        fail 'Не найден исполняемый файл Podkop. Проверьте /usr/bin/podkop и команду command -v podkop.'
+    fi
     if apk info -e luci-app-geosite-studio >/dev/null 2>&1; then
         printf '%s\n' 'GeoSite Studio уже установлен. Версию можно проверить командой apk info luci-app-geosite-studio.'
         return 0
@@ -25,7 +28,7 @@ install_geosite_studio() {
     dir=$(mktemp -d /tmp/geosite-studio.XXXXXX) || fail 'Нет места в /tmp.'
     trap 'rm -f "$dir/$pkg"; rmdir "$dir" 2>/dev/null || :' EXIT
     trap 'exit 1' HUP INT TERM
-    printf '%s\n' 'Скачиваю пакет GeoSite Studio 2.2.0-r1…'
+    printf '%s\n' 'Скачиваю пакет GeoSite Studio 2.2.0-r2…'
     wget -O "$dir/$pkg" "$url" || fail 'Ошибка загрузки с GitHub.'
     result=$(sha256sum "$dir/$pkg") || fail 'Не удалось вычислить SHA-256.'
     [ "${result%% *}" = "$digest" ] || fail 'SHA-256 не совпадает. Установка отменена.'
