@@ -56,3 +56,8 @@
 .gs22.gs-confirm p{color:var(--muted);font-size:13px;margin:12px 0}
 @container(max-width:720px){.gs22 .gs-layout{grid-template-columns:minmax(0,1fr)}.gs22 .gs-tools{grid-template-columns:1fr 1fr}.gs22 .gs-tools label:last-child{grid-column:1/-1}.gs22 .gs-list{max-height:42vh}}
 @container(max-width:470px){.gs22 .gs-tools{grid-template-columns:1fr;gap:8px}.gs22 .gs-entry{padding:0 5px 0 10px}.gs22 .gs-badge:not(.gs-on){display:none}.gs22 .gs-tab{padding:4px 6px}.gs22 .gs-main{gap:7px}.gs22 .gs-desc{font-size:13px}.gs22 .gs-top a.gs-btn{font-size:12px}}
+
+.gs22 .gs-panel>.gs-route,.gs22.gs-confirm .gs-route{margin:8px 16px;overflow-wrap:anywhere;color:#bdd0e8}
+.gs22.gs-confirm .gs-route{margin-inline:0}
+.gs22 .gs-panel>.gs-note{margin:10px 15px;font-size:13px}
+.gs22.gs-confirm strong{overflow-wrap:anywhere}

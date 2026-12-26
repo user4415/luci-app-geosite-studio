@@ -1,0 +1,33 @@
+// Run with node tests/routes.cjs from the repository root. No router required.
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const code = fs.readFileSync('root/www/luci-static/resources/view/geosite-studio.js','utf8');
+const {routeTargets,configSignature,parseRow,plan} = new Function('rpc',
+  code.split('return view.extend(')[0] + 'return {routeTargets,configSignature,parseRow,plan};')({declare:()=>null});
+const catalog = require('../root/www/luci-static/resources/geosite/catalog.json');
+const google = parseRow(catalog.find(row=>row[0]==='google'));
+const rule = {'.name':'rule1','.type':'section',label:'Google Service',remote_domain_lists:['https://example.org/a.srs']};
+const member = {'.name':'cfg1','.type':'member',role:'server',section:'rule1',source:'sub'};
+const source = {'.name':'sub','.type':'source',type:'subscription',label:'Servers',url:'https://example.org/private'};
+const rows = [{'.type':'settings',config_version:'2'},rule,member,source];
+const first = config=>routeTargets(config).sections[0];
+const target = first(rows);
+assert.equal(target.route.ready,true);
+assert.match(target.route.caption,/Google Service.*rule1/);
+assert(!JSON.stringify(target.route).includes('private'));
+const change = plan(target,[google],'auto',false);
+assert.deepEqual(change.values,{remote_domain_lists:[...rule.remote_domain_lists,google.links[0]]});
+assert.deepEqual(plan({...target,...change.values},[google],'auto',true).values,{remote_domain_lists:rule.remote_domain_lists});
+assert.deepEqual(plan({...target,...change.values},[google],'auto',false).values,{});
+const exit = name=>[rows[0],rule,{...member,source:name}];
+assert.match(first(exit('block')).route.caption,/Блокировка/);
+assert.match(first(exit('direct')).route.caption,/Напрямую/);
+assert(!first(exit('missing')).route.ready);
+const fb=[...rows,{...member,'.name':'cfg2',role:'fallback',source:'direct'}];
+assert.match(first(fb).route.details.join(' '),/Запасные/);
+assert.notEqual(configSignature(rows),configSignature(fb));
+assert.notEqual(configSignature(rows),configSignature([...rows.slice(0,-1),{...source,url:'https://example.org/changed'}]));
+assert(first([rows[0],{...rule,enabled:'0',only_devices:['test']},member,source]).route.warnings.length>=2);
+assert(first([{...rule,connection_type:'proxy'}]).route.ready);
+assert(routeTargets([{'.type':'settings',config_version:'3'},rule]).unknown);
+console.log('PASS: Podkop v2 and classic routes');

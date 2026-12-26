@@ -26,10 +26,72 @@ function parseRow(row) {
 }
 function urlFor(e,p) {return e.isAI||p==='auto'?e.links[0]:e.links.find(u=>u.startsWith(p==='sager'?sager:meta));}
 function array(v){return Array.isArray(v)?v.slice():v?[v]:[];}
-function words(s){return s.user_domain_list_type==='text'?String(s.user_domains_text||'').split(/[,\s]+/).filter(Boolean):s.user_domain_list_type==='dynamic'?array(s.user_domains):[];}
+function words(s){return s.user_domain_list_type==='text'?String(s.user_domains_text||'').replace(/\/\/[^\n]*/g,'').split(/[,\s]+/).filter(Boolean):s.user_domain_list_type==='dynamic'?array(s.user_domains):[];}
 function norm(u){return String(u).replace(/%40/ig,'@').replace(/%21/ig,'!').replace('/refs/heads/','/');}
 function linked(e,s){return e.manual?e.domains.every(d=>words(s).includes(d)):array(s.remote_domain_lists).some(u=>e.links.includes(norm(u)));}
-function snapshot(s){return JSON.stringify([s['.type'],s.connection_type,s.remote_domain_lists,s.user_domains,s.user_domains_text,s.user_domain_list_type]);}
+// Experimental v2 stores routes as section -> member -> source. Never copy
+// subscription URLs, server links, headers or outbound JSON into UI labels.
+function sourceReady(src) {
+ if(!src)return false;
+ switch(src.type){
+  case 'subscription': return !!String(src.url||'').trim();
+  case 'links': return array(src.link).some(v=>String(v).trim());
+  case 'json': return !!String(src.outbound_json||'').trim();
+  case 'interface': return true;
+  default: return false;
+ }
+}
+function displayName(s){
+ const id=s['.name'],name=String(s.label||'').trim();
+ return name&&name!==id?name+' ('+id+')':id;
+}
+function routeTargets(config){
+ const byType=t=>config.filter(r=>r['.type']===t);
+ const version=byType('settings')[0]?.config_version;
+ const members=byType('member'),sources=new Map(byType('source').map(r=>[r['.name'],r]));
+ const experimental=String(version)==='2'||(!version&&members.length>0);
+ const unknown=version&&!['1','2'].includes(String(version));
+ const sections=[];
+ for(const s of byType('section')){
+  const off=['0','off','false','no','disabled'].includes(String(s.enabled));
+  const title=displayName(s),warnings=[],details=[];
+  let kind,ready=true;
+  if(experimental){
+   const rows=members.filter(m=>m.section===s['.name']);
+   const primary=rows.filter(m=>m.role!=='fallback'),fallback=rows.filter(m=>m.role==='fallback');
+   const name=m=>{
+    if(m.source==='direct')return 'Напрямую';
+    if(m.source==='block')return 'Блокировать';
+    const src=sources.get(m.source);
+    if(!src)return 'Источник не найден';
+    return displayName(src)+(sourceReady(src)?'':' · не настроен');
+   };
+   const pure=k=>primary.length&&!fallback.length&&primary.every(m=>m.source===k);
+   ready=rows.some(m=>['direct','block'].includes(m.source)||sourceReady(sources.get(m.source)));
+   kind=pure('block')?'Блокировка':pure('direct')?'Напрямую':ready?'Серверы':'Нет сервера';
+   if(primary.length)details.push('Основные источники · '+primary.map(name).join(', '));
+   if(fallback.length)details.push('Запасные · '+fallback.map(name).join(', '));
+   if(!ready)warnings.push('Сначала настрой источник и серверы этого правила в Podkop.');
+   if(rows.some(m=>m.source==='direct'))warnings.push(pure('direct')?'Совпавший трафик пойдёт напрямую.':'Среди маршрутов есть прямое подключение.');
+   if(rows.some(m=>m.source==='block'))warnings.push(pure('block')?'Правило блокирует совпавший трафик.':'Среди маршрутов есть блокировка.');
+   if(array(s.only_devices).length)warnings.push('Правило ограничено устройствами из списка «Только для устройств».');
+  }else{
+   if(!Object.prototype.hasOwnProperty.call(types,s.connection_type))continue;
+   kind=types[s.connection_type];
+  }
+  if(off)warnings.unshift('Правило выключено. Списки сохранятся, но начнут действовать только после включения в Podkop.');
+  const caption=title+' · '+kind+(off?' · выключено':'');
+  sections.push({...s,route:{title,caption,details,warnings,off,ready}});
+ }
+ return {experimental,unknown,sections};
+}
+// Compare the whole UCI view before saving, including order, filters and fallback
+// changes made in another tab. Only compare in memory. Do not print config.
+function configSignature(rows){
+ return JSON.stringify(rows.slice().sort((a,b)=>a['.index']-b['.index']).map(row=>
+  Object.keys(row).filter(k=>k!=='.index').sort().map(k=>[k,row[k]])));
+}
+
 function plan(s,items,p,remove){
  const old=array(s.remote_domain_lists), added=[], deleted=[], domains=[], warnings=[];
  const known=new Set(words(s));
@@ -60,8 +122,8 @@ function plan(s,items,p,remove){
  }
  if(!remove&&items.some(e=>e.id==='meta')&&items.some(e=>e.category==='Meta'&&e.id!=='meta'))warnings.push('В общем наборе Meta есть дочерние сервисы. Возможны пересечения.');
  if(!remove&&items.some(e=>e.id==='google')&&items.some(e=>['youtube','google-play','googlefcm'].includes(e.id)))warnings.push('Некоторые правила входят в общий набор Google.');
- if(['block','exclusion'].includes(s.connection_type))warnings.push(s.connection_type==='block'?'Эта секция блокирует совпавший трафик.':'Эта секция исключает совпавший трафик из прокси.');
- if(remove&&!links.length&&!['community_lists','local_domain_lists','local_subnet_lists','remote_subnet_lists','fully_routed_ips'].some(k=>array(s[k]).length)&&!words(s).length&&(!s.user_subnet_list_type||s.user_subnet_list_type==='disabled')&&s.mixed_proxy_enabled!=='1')throw Error('Это последнее правило секции. Сначала добавь замену или измени секцию в Podkop.');
+ if(!s.route?.warnings.length&&['block','exclusion'].includes(s.connection_type))warnings.push(s.connection_type==='block'?'Эта секция блокирует совпавший трафик.':'Эта секция исключает совпавший трафик из прокси.');
+ if(remove&&!links.length&&!['community_lists','local_domain_lists','local_subnet_lists','remote_subnet_lists','fully_routed_ips'].some(k=>array(s[k]).length)&&!words(s).length&&(!s.user_subnet_list_type||s.user_subnet_list_type==='disabled')&&s.mixed_proxy_enabled!=='1')throw Error('Это последний список. Сначала добавь замену или измени правило в Podkop.');
  return {values,added,deleted,domains,warnings};
 }
 function el(tag,cls,text){
@@ -78,20 +140,28 @@ return view.extend({
  },
  render:function(data){
   const entries=data[1].map(parseRow).sort((a,b)=>a.rank-b.rank||a.id.localeCompare(b.id));
-  const sections=uci.sections('podkop','section').filter(s=>Object.prototype.hasOwnProperty.call(types,s.connection_type));
+  const config=uci.sections('podkop'),original=configSignature(config);
+  const {experimental,unknown,sections}=routeTargets(config);
+  const targetLabel=experimental?'Правило Podkop':'Секция Podkop';
+  const linkedGroup=experimental?'В правиле':'В секции';
   const canWrite=!!L.hasViewPermission();
   const root=el('div','gs22');
   const css=el('link');css.rel='stylesheet';css.href=L.resource(base+'studio.css');root.append(css);
   const top=el('div','gs-top'),brand=el('div','gs-brand'),logo=el('span','gs-logo','G');
-  const identity=el('div');identity.append(el('strong','','GeoSite Studio'),el('small','','Подключение списков к Podkop'));
+  const identity=el('div');identity.append(el('strong','','GeoSite Studio'),el('small','',experimental?'Podkop Experimental · Правила':'Подключение списков к Podkop'));
   brand.append(logo,identity);const go=el('a','gs-btn','Открыть Podkop ↗');go.href=L.url('admin/services/podkop');top.append(brand,go);root.append(top);
-  if(!sections.length){root.append(el('div','gs-note','Создай и настрой секцию в Podkop, затем открой каталог заново.'));return root;}
+  if(unknown){root.append(el('div','gs-note','Неизвестная версия настроек Podkop. Запись отключена.'));return root;}
+  if(!sections.length){root.append(el('div','gs-note','Создай и настрой правило в Podkop, затем открой каталог заново.'));return root;}
   const tools=el('div','gs-tools'),section=el('select'),provider=el('select'),find=el('input');
-  section.setAttribute('aria-label','Секция Podkop');provider.setAttribute('aria-label','Источник');find.type='search';find.placeholder='Найти сервис или ключ…';find.setAttribute('aria-label','Поиск');
-  for(const s of sections)option(section,s['.name'],s['.name']+' · '+types[s.connection_type]);
+  section.setAttribute('aria-label',targetLabel);provider.setAttribute('aria-label','Источник');find.type='search';find.placeholder='Найти сервис или ключ…';find.setAttribute('aria-label','Поиск');
+  for(const s of sections)option(section,s['.name'],s.route.caption);
+  if(experimental){
+   const first=sections.find(s=>s.route.ready&&!s.route.off&&!s.route.warnings.length)||sections.find(s=>s.route.ready&&!s.route.off);
+   if(first)section.value=first['.name'];
+  }
   option(provider,'auto','Авто · SagerNet сначала');option(provider,'sager','SagerNet');option(provider,'meta','MetaCubeX');
   function field(t,c){let l=el('label');l.append(el('span','',t),c);return l;}
-  tools.append(field('Секция Podkop',section),field('Источник SRS',provider),field('Поиск по каталогу',find));root.append(tools);
+  tools.append(field(targetLabel,section),field('Источник SRS',provider),field('Поиск по каталогу',find));root.append(tools);
   const tags=el('div','gs-tags'),layout=el('div','gs-layout'),left=el('div','gs-left'),panel=el('div','gs-panel');
   const notice=el('div','gs-note');notice.setAttribute('role','status');notice.hidden=true;
   const list=el('div','gs-list'),head=el('div','gs-rowhead'),pager=el('div','gs-pager');
@@ -101,7 +171,7 @@ return view.extend({
   try{JSON.parse(localStorage.getItem(favkey)||'[]').forEach(k=>favorites.add(k));}catch(err){}
   const active=()=>sections.find(s=>s['.name']===section.value);
   let group='Все',page=0,busy=false;
-  const groups=['Все','Избранное','В секции','Выбранные','Meta','Google','Игры','AI','Соцсети','Медиа','Категории','Варианты','Дополнения','Остальные'];
+  const groups=['Все','Избранное',linkedGroup,'Выбранные','Meta','Google','Игры','AI','Соцсети','Медиа','Категории','Варианты','Дополнения','Остальные'];
   function notify(t){notice.textContent=t;notice.hidden=!t;}
   function icon(e){
     const i=el('span','gs-icon');
@@ -113,7 +183,7 @@ return view.extend({
    if(group==='Все')return true;
    if(group==='Избранное')return favorites.has(e.id);
    if(group==='Выбранные')return selected.has(e.id);
-   if(group==='В секции')return linked(e,active());
+   if(group===linkedGroup)return linked(e,active());
    if(group==='Варианты')return e.id.includes('@');
    if(group==='AI'&&['google-gemini','meta-ai','custom:itdog-google-ai'].includes(e.id))return true;
    if(group==='Соцсети'&&['facebook','instagram','threads','messenger','whatsapp'].includes(e.id))return true;
@@ -134,7 +204,7 @@ return view.extend({
     check.onchange=()=>{if(check.checked)selected.add(e.id);else selected.delete(e.id);render();};
     const desc=el('span','gs-desc');desc.append(el('strong','',e.name),el('small','',e.id+'  ·  '+e.category));
     label.append(check,icon(e),desc);
-    const badge=el('span','gs-badge'+(on?' gs-on':''),on?'В секции':e.manual?'Домены':e.isAI?'ITDog':!url?'Нет SRS':url.startsWith(sager)?'SagerNet':'MetaCubeX');
+    const badge=el('span','gs-badge'+(on?' gs-on':''),on?linkedGroup:e.manual?'Домены':e.isAI?'ITDog':!url?'Нет SRS':url.startsWith(sager)?'SagerNet':'MetaCubeX');
     const star=button(favorites.has(e.id)?'★':'☆',()=>{if(favorites.has(e.id))favorites.delete(e.id);else favorites.add(e.id);try{localStorage.setItem(favkey,JSON.stringify([...favorites]));}catch(err){}render();},'gs-star'+(favorites.has(e.id)?' gs-fav':''));
     star.title='Избранное';star.setAttribute('aria-label','Избранное · '+e.name);
     row.append(label,badge,star);list.append(row);
@@ -142,19 +212,21 @@ return view.extend({
    const prev=button('←',()=>{page--;render();list.scrollTop=0;}),next=button('→',()=>{page++;render();list.scrollTop=0;});prev.disabled=page===0;next.disabled=page>=pages-1;
    pager.append(prev,el('span','',String(page+1)+' / '+pages),next);
    const ph=el('div','gs-rowhead');ph.append(el('strong','','Выбрано · '+items.length),button('Сбросить',()=>{selected.clear();render();},'gs-link'));panel.append(ph);
-   panel.append(el('div','gs-dest','→  '+s['.name']+' · '+types[s.connection_type]));
+   panel.append(el('div','gs-dest','→  '+s.route.caption));
+   for(const line of s.route.details)panel.append(el('small','gs-route',line));
+   for(const line of s.route.warnings)panel.append(el('div','gs-note',line));
    const tray=el('div','gs-tray');
    if(!items.length)tray.append(el('div','gs-empty','Отметь списки в каталоге, чтобы проверить изменения перед применением.'));
    for(const e of items){
     const item=el('div','gs-line'),x=button('×',()=>{selected.delete(e.id);render();},'gs-star');x.title='Снять выбор';
-    const t=el('div','gs-desc');t.append(el('strong','',e.name),el('small','',linked(e,s)?'Уже в секции':e.manual?'Ручные домены':urlFor(e,p)?'К добавлению':'Нет SRS'));
+    const t=el('div','gs-desc');t.append(el('strong','',e.name),el('small','',linked(e,s)?linkedGroup:e.manual?'Ручные домены':urlFor(e,p)?'К добавлению':'Нет SRS'));
     item.append(icon(e),t,x);tray.append(item);
    }panel.append(tray);
    if(items.length===1){const u=items[0];const addr=el('textarea','gs-url');addr.readOnly=true;addr.rows=3;addr.value=u.manual?u.domains.join('\n'):array(s.remote_domain_lists).filter(v=>u.links.includes(norm(v))).join('\n')||urlFor(u,p)||'Нет ссылки у выбранного источника';addr.onclick=()=>addr.select();panel.append(addr);}
    const pending=items.filter(e=>!linked(e,s)),remove=items.filter(e=>linked(e,s)&&!e.manual);
    const addBtn=button('Добавить в Podkop · '+pending.length,()=>preview(false),'gs-btn gs-primary');
-   const rmBtn=button('Убрать из секции · '+remove.length,()=>preview(true),'gs-btn gs-remove');
-   addBtn.disabled=busy||!canWrite||!pending.length;rmBtn.disabled=busy||!canWrite||!remove.length;
+   const rmBtn=button((experimental?'Убрать из правила · ':'Убрать из секции · ')+remove.length,()=>preview(true),'gs-btn gs-remove');
+   addBtn.disabled=busy||!canWrite||!s.route.ready||!pending.length;rmBtn.disabled=busy||!canWrite||!remove.length;
    panel.append(addBtn);if(remove.length)panel.append(rmBtn);
    if(!canWrite)panel.append(el('small','','Доступ только для чтения.'));
    if(items.some(e=>e.manual))panel.append(el('small','','Ручные домены добавляются в User Domain List. Удалить их можно в Podkop.'));
@@ -162,24 +234,26 @@ return view.extend({
   }
   function preview(remove){
    const s=active(),sid=section.value,p=provider.value,items=entries.filter(e=>selected.has(e.id)&&(remove?linked(e,s)&&!e.manual:!linked(e,s)));
-   if(!items.length||busy||!canWrite)return;
+   if(!items.length||busy||!canWrite||(!remove&&!s.route.ready))return;
    let change;try{change=plan(s,items,p,remove);}catch(e){notify(e.message);return;}
    if(!Object.keys(change.values).length)return;
-   const box=el('div','gs22 gs-confirm');box.append(el('strong','',sid+' · '+types[s.connection_type]));
+   const box=el('div','gs22 gs-confirm');box.append(el('strong','',s.route.caption));
+   for(const line of s.route.details)box.append(el('small','gs-route',line));
+   for(const line of s.route.warnings)box.append(el('div','gs-note',line));
    const rows=el('div','gs-review');
    for(const msg of change.warnings)box.append(el('div','gs-note',msg));
    for(const e of items){
-    const other=sections.filter(v=>v['.name']!==sid&&linked(e,v)).map(v=>v['.name']);
-    if(!remove&&other.length)box.append(el('div','gs-note',e.name+' уже в секциях: '+other.join(', ')));
+    const other=sections.filter(v=>v['.name']!==sid&&linked(e,v)).map(v=>v.route.title);
+    if(!remove&&other.length)box.append(el('div','gs-note',e.name+' уже подключён в других правилах · '+other.join(', ')+(experimental?'. При совпадении действует верхнее правило.':'')));
    }
    for(const v of [...change.added,...change.domains,...change.deleted])rows.append(el('div','',(remove?'− ':'+ ')+v));
-   box.append(rows,el('p','','LuCI применит изменения. При перезапуске Podkop соединения могут кратковременно прерваться. Проверь, что источники доступны с роутера.'));
+   box.append(rows,el('p','',experimental?'LuCI передаст изменения Podkop. Порядок правил и настройки серверов сохранятся. При совпадении применяется верхнее правило.':'LuCI применит изменения. При перезапуске Podkop соединения могут кратковременно прерваться. Проверь, что источники доступны с роутера.'));
    const bar=el('div','gs-actions'),back=button('Отмена',()=>ui.hideModal()),ok=button('Сохранить и применить',async()=>{
     if(busy)return;busy=true;ok.disabled=back.disabled=true;
     try{
      await requireClean();
      const fresh=await getPodkop('podkop');
-     if(!fresh[sid]||snapshot(s)!==snapshot(fresh[sid]))throw Error('Секция изменилась. Обнови страницу и проверь выбор.');
+     if(!fresh[sid]||original!==configSignature(Object.values(fresh)))throw Error('Конфигурация Podkop изменилась. Обнови страницу и проверь выбор.');
      for(const key of Object.keys(change.values)){
       const v=change.values[key];if(Array.isArray(v)&&!v.length)uci.unset('podkop',sid,key);else uci.set('podkop',sid,key,v);
      }
