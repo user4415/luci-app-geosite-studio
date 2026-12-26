@@ -1,0 +1,1 @@
+{"admin/services/geosite-studio":{"title":"GeoSite Studio","order":43,"action":{"type":"view","path":"geosite-studio"},"depends":{"acl":["luci-app-geosite-studio"],"uci":{"podkop":true}}}}
