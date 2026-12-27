@@ -1,0 +1,125 @@
+#!/usr/bin/ucode
+import * as fs from 'fs';
+
+// rpcd executable plugin. No user-provided arguments, URLs or shell commands.
+if (ARGV[0] == 'list') {
+    print('{"snapshot":{},"dns":{}}');
+    exit(0);
+}
+if (ARGV[0] != 'call' || (ARGV[1] != 'snapshot' && ARGV[1] != 'dns')) exit(1);
+
+function readcmd(cmd, limit) {
+    let p = fs.popen(cmd, 'r');
+    if (!p) return '';
+    let data = p.read(limit + 1) || '';
+    let rc = p.close();
+    return rc || length(data) > limit ? '' : data;
+}
+function decode(s) {
+    try { return json(s); } catch (e) { return null; }
+}
+function clip(s, n) {
+    if (type(s) != 'string') return '';
+    if (length(s) <= n) return s;
+    while (n > 0 && (ord(s, n) & 192) == 128) n--;
+    return substr(s, 0, n) + '…';
+}
+let names = {};
+for (let line in split(fs.readfile('/tmp/dhcp.leases', 131072) || '', '\n')) {
+    let a = split(line, /\s+/);
+    if (a[2] && a[3] && a[3] != '*') names[a[2]] = clip(a[3], 64);
+}
+if (ARGV[1] == 'dns') {
+    let events = [];
+    let lines = readcmd("logread -l 600 -e 'dnsmasq.*query' 2>/dev/null", 524288);
+    for (let line in split(lines, '\n')) {
+        let q = match(line, /(\d\d:\d\d:\d\d).*dnsmasq.*query\[([A-Za-z0-9_-]+)\]\s+(\S+)\s+from\s+([0-9a-fA-F.:]+)/);
+        if (!q) continue;
+        push(events, { time:q[1], rr:q[2], host:clip(q[3], 254), src:q[4], name:names[q[4]] || '' });
+        if (length(events) > 250) shift(events);
+    }
+    print(sprintf('%J', {events}));
+    exit(0);
+}
+
+// The bearer key travels over a pipe only, never argv, the HTTP response or disk.
+function clash(endpoint) {
+    let cmd = "uci -q get podkop.settings.yacd_secret_key | awk 'NR==1 && !/[[:cntrl:]]/ {print \"Authorization: Bearer \" $0}' | curl -q --noproxy '*' -s --max-time 1 --max-filesize 4194304 -H @- -w '\\n%{http_code}' http://127.0.0.1:9090/" + endpoint;
+    let s = readcmd(cmd, 4194310);
+    return { status:substr(s,-3) || 'offline', data:decode(substr(s,0,length(s)-4)) };
+}
+let api = clash('connections');
+let ok = type(api.data?.connections) == 'array';
+let kinds = {};
+if (ok && length(api.data.connections)) {
+    let p = clash('proxies');
+    for (let tag, item in p.data?.proxies || {}) kinds[tag] = item.type;
+}
+let rows = [], seen = {}, limited = false, size = 0;
+function add(row) {
+    let n = length(sprintf('%J', row));
+    if (size+n > 220000 || length(rows) >= 600) { limited = true; return false; }
+    size += n;
+    push(rows,row);
+    return true;
+}
+function key(net,src,sp,dp) { return net+'|'+src+'|'+sp+'|'+dp; }
+for (let c in ok ? api.data.connections : []) {
+    let m = c.metadata;
+    if (!m?.sourceIP) continue;
+    let tags = type(c.chains) == 'array' ? c.chains : [];
+    // sing-box records the final outbound first. A named Direct can be bound to a tunnel.
+    let tag = tags[0] || '', kind = kinds[tag] || '', route = 'other';
+    if (tag == 'direct-out' || tag == 'DIRECT') route = 'direct';
+    else if (tag == 'block-out' || tag == 'REJECT' || kind == 'Reject') route = 'blocked';
+    else if (match(lc(kind), /^(vless|vmess|trojan|shadowsocks|ss|socks|socks5|http|https|tuic|hysteria2?|wireguard|ssh|anytls|shadowtls|naive|tailscale|tor|mieru)$/)) route = 'vpn';
+    let net = lc(m.network || ''), host = m.host || '', ip = m.destinationIP || '';
+    if (!match(ip, /^([0-9]{1,3}\.){3}[0-9]{1,3}$/) && !match(ip, /^[a-fA-F0-9.]*:[a-fA-F0-9:.]+$/)) {
+        host = host || ip;
+        ip = '';
+    }
+    let src = m.sourceIP, sp = m.sourcePort, dp = m.destinationPort;
+    let k = key(net,src,sp,dp);
+    if (!seen[k]) seen[k] = {};
+    seen[k][ip || '?'] = true;
+    if (!add({ id:clip(c.id,64) || k+'|'+ip+'|'+host, src, sp, dp, net, host:clip(host,254), ip,
+        name:names[src] || '', via:'podkop', route, kind:clip(kind,48), out:clip(tag,100),
+        chain:clip(join(' → ',reverse(slice(tags))),320), rule:clip(c.rule,460),
+        up:c.upload || 0, down:c.download || 0, start:c.start || '' })) break;
+}
+let wan = {}, self = {};
+let dump = decode(readcmd('ubus call network.interface dump 2>/dev/null', 1048576));
+for (let iface in dump?.interface || []) {
+    if (!iface.up) continue;
+    for (let a in iface['ipv4-address'] || []) {
+        self[a.address] = true;
+        if (match(iface.interface, /^wan[0-9]*$/) && match(iface.proto || '', /^(dhcp|pppoe|static)$/))
+            wan[a.address] = iface.interface;
+    }
+}
+function local4(ip) {
+    return match(ip, /^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.)/);
+}
+let f = fs.open('/proc/net/nf_conntrack','r'), proc = !!f;
+if (!f) f = fs.popen('conntrack -L -f ipv4 2>/dev/null','r');
+let ct = !!f, count = 0;
+if (f) {
+    let line;
+    while (!limited && (line = f.read('line'))) {
+        if (++count > 8192) { limited = true; break; }
+        if (index(line,'[UNREPLIED]') >= 0) continue;
+        let a = match(line, /(tcp|udp)\s+[0-9 ]+[A-Z_ ]*src=([0-9.]+) dst=([0-9.]+) sport=(\d+) dport=(\d+).*src=([0-9.]+) dst=([0-9.]+) sport=(\d+) dport=(\d+)/);
+        if (!a) continue;
+        let net=a[1], src=a[2], ip=a[3], sp=a[4], dp=a[5], reply=a[7];
+        if (!local4(src) || self[src] || local4(ip) || self[ip] || a[6]!=ip || a[8]!=dp ||
+            match(ip,/^(0\.|127\.|169\.254\.|198\.1[89]\.|2(2[4-9]|[3-5]\d)\.)/)) continue;
+        if (net=='tcp' && index(line,'ESTABLISHED') < 0) continue;
+        let k = key(net,src,sp,dp);
+        if (seen[k]?.[ip] || seen[k]?.['?']) continue;
+        let out = wan[reply] || '';
+        add({ id:'ct|'+k+'|'+ip, src, sp, dp, net, ip, name:names[src] || '',
+            via:'ct', route:out ? 'wan' : 'other', out, nat:reply != src ? reply : '' });
+    }
+    if (f.close() && !proc && !limited) ct = false;
+}
+print(sprintf('%J', { rows, api:ok ? 'ok' : api.status, ct, wan:length(wan)>0, limited }));
