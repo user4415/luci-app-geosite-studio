@@ -70,15 +70,3 @@ rm -f /tmp/luci-indexcache*
 [V2Fly](https://github.com/v2fly/domain-list-community) · [SagerNet](https://github.com/SagerNet/sing-geosite) · [MetaCubeX](https://github.com/MetaCubeX/meta-rules-dat) · [ITDog](https://github.com/itdoginfo/allow-domains) · [Simple Icons](https://simpleicons.org/)
 
 Сведения об источниках и лицензиях находятся в [licenses](licenses). Товарные знаки принадлежат их владельцам.
-
-## Route Log
-
-[Отдельный пакет для LuCI](route-log/) показывает соединения Podkop Experimental, выбранный сервер, правило и признаки выхода через WAN. Вкладка DNS читает уже записанные запросы dnsmasq. [Посмотреть пример интерфейса](route-log/preview.png).
-
-Установка Route Log 1.0.0-r1 на OpenWrt 25.12 с apk и настроенным Podkop по SSH от root. [Установщик](route-log/install.sh) проверяет SHA-256 APK и перезапускает rpcd. Маршруты и конфигурация Podkop сохраняются. Установка GeoSite Studio не требуется.
-
-```sh
-wget -O /tmp/route-log.sh https://raw.githubusercontent.com/user4415/luci-app-geosite-studio/4be7aeb759158fe9e990f616c7b6c211cfb3592eb3787b3fd207189a59425fa6/route-log/install.sh && sh /tmp/route-log.sh
-```
-
-Снова войдите в LuCI и откройте **Службы → Route Log**. Подробности и ограничения приведены в [инструкции](route-log/README.md).

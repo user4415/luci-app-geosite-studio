@@ -1,8 +1,0 @@
-{
-  "admin/services/podkop-route-log": {
-    "title": "Route Log",
-    "order": 44,
-    "action": { "type": "view", "path": "podkop-route-log" },
-    "depends": { "acl": [ "luci-app-podkop-route-log" ], "uci": { "podkop": true } }
-  }
-}
