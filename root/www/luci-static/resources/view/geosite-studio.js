@@ -24,11 +24,51 @@ function parseRow(row) {
  const rank=priority.indexOf(id);
  return {id,name:title||id,category,links,domains,icon,manual,isAI,rank:rank<0?999:rank};
 }
+const readCache=rpc.declare({object:'file',method:'read',params:['path'],expect:{data:''},reject:true});
+async function cacheFile(name){
+ const value=await readCache('/var/run/geosite-studio/'+name+'.json');
+ return JSON.parse(value);
+}
+function sortedEntries(entries){
+ return entries.sort((a,b)=>a.rank-b.rank||a.id.localeCompare(b.id));
+}
+// Only IDs and availability flags come from the network. The URL roots and
+// hand-written domain sets always come from the installed package.
+function liveEntries(seed,live,sections,selected,previous){
+ if(!live||typeof live!=='object'||Array.isArray(live))throw Error('catalog');
+ const pairs=Object.entries(live);
+ if(pairs.length<1000||pairs.length>12000||live.google!==3||live.youtube!==3)throw Error('catalog');
+ const catalog=new Map(seed.map(r=>[r[0],r]));
+ const current=new Map();
+ for(const [id,bits] of pairs){
+  if(id.length>160||!keyok.test(id)||['.','..','__proto__','constructor','prototype'].includes(id)||
+     !Number.isInteger(bits)||bits<0||bits>3)throw Error('invalid entry');
+  const baseId=id.split('@')[0],baseRow=catalog.get(baseId),row=catalog.get(id);
+  const category=id.includes('@')?'Варианты':/^(category-|geolocation-|tld-)/.test(id)?'Категории':/^(google|youtube)/.test(id)?'Google':'Остальные';
+  const e=parseRow([id,row?.[1]||'',row?.[2]||category,!!(bits&1),!!(bits&2),row?.[5]??baseRow?.[5]??-1]);
+  e.newItem=!row;
+  current.set(id,e);
+ }
+ for(const row of seed)if(row[0].startsWith('custom:'))current.set(row[0],parseRow(row));
+ // Keep withdrawn URLs visible for removal, never suggest them for new rules.
+ const keep=new Set(selected);
+ for(const section of sections)for(const link of array(section.remote_domain_lists)){
+  const url=norm(link);
+  for(const prefix of [sager,meta])if(url.startsWith(prefix)&&url.endsWith('.srs'))keep.add(url.slice(prefix.length,-4));
+ }
+ const prev=new Map(previous.map(e=>[e.id,e]));
+ for(const id of keep)if(!current.has(id)&&keyok.test(id)){
+  const entry=prev.get(id)||parseRow([id,'','Остальные',false,false,-1]);
+  current.set(id,{...entry,links:[],newItem:false});
+ }
+ return sortedEntries([...current.values()]);
+}
 function urlFor(e,p) {return e.isAI||p==='auto'?e.links[0]:e.links.find(u=>u.startsWith(p==='sager'?sager:meta));}
 function array(v){return Array.isArray(v)?v.slice():v?[v]:[];}
 function words(s){return s.user_domain_list_type==='text'?String(s.user_domains_text||'').replace(/\/\/[^\n]*/g,'').split(/[,\s]+/).filter(Boolean):s.user_domain_list_type==='dynamic'?array(s.user_domains):[];}
 function norm(u){return String(u).replace(/%40/ig,'@').replace(/%21/ig,'!').replace('/refs/heads/','/');}
-function linked(e,s){return e.manual?e.domains.every(d=>words(s).includes(d)):array(s.remote_domain_lists).some(u=>e.links.includes(norm(u)));}
+function refs(e){return e.manual||e.isAI?e.links:[sager+e.id+'.srs',meta+e.id+'.srs'];}
+function linked(e,s){return e.manual?e.domains.every(d=>words(s).includes(d)):array(s.remote_domain_lists).some(u=>refs(e).includes(norm(u)));}
 // Experimental v2 stores routes as section -> member -> source. Never copy
 // subscription URLs, server links, headers or outbound JSON into UI labels.
 function sourceReady(src) {
@@ -103,7 +143,7 @@ function plan(s,items,p,remove){
    continue;
   }
   if(remove){
-   links=links.filter(u=>{if(e.links.includes(norm(u))){deleted.push(u);return false;}return true;});
+   links=links.filter(u=>{if(refs(e).includes(norm(u))){deleted.push(u);return false;}return true;});
   }else if(!linked(e,s)){
    const u=urlFor(e,p);
    if(!u)throw Error('Источник недоступен для '+e.name+'. Выбери «Авто».');
@@ -139,7 +179,7 @@ return view.extend({
   return Promise.all([uci.load('podkop'),request.get(L.resource(base+'catalog.json')).then(r=>{if(!r.ok)throw Error('Каталог недоступен');return r.json();})]);
  },
  render:function(data){
-  const entries=data[1].map(parseRow).sort((a,b)=>a.rank-b.rank||a.id.localeCompare(b.id));
+  let entries=sortedEntries(data[1].map(parseRow));
   const config=uci.sections('podkop'),original=configSignature(config);
   const {experimental,unknown,sections}=routeTargets(config);
   const targetLabel=experimental?'Правило Podkop':'Секция Podkop';
@@ -171,7 +211,59 @@ return view.extend({
   try{JSON.parse(localStorage.getItem(favkey)||'[]').forEach(k=>favorites.add(k));}catch(err){}
   const active=()=>sections.find(s=>s['.name']===section.value);
   let group='Все',page=0,busy=false;
-  const groups=['Все','Избранное',linkedGroup,'Выбранные','Meta','Google','Игры','AI','Соцсети','Медиа','Категории','Варианты','Дополнения','Остальные'];
+    const controls=el('div','gs-sync'),summary=el('div','gs-summary'),stamp=el('small','','Загрузка индекса…');
+  const headline=el('strong','','Каталог · каждые 30 минут');
+  summary.append(headline,stamp);controls.append(summary);
+  const settings=config.find(row=>row['.type']==='settings');
+  const periods={'1h':'Каждый час','3h':'Каждые 3 часа','12h':'Каждые 12 часов','1d':'Ежедневно','3d':'Раз в 3 дня'};
+  let opened=false,last=0;
+  if(experimental&&settings){
+   const initial=settings.update_interval||'1d',interval=el('select','gs-interval');
+   interval.setAttribute('aria-label','Обновление списков Podkop');
+   for(const [key,name] of Object.entries(periods))option(interval,key,name);
+   if(!Object.hasOwn(periods,initial))option(interval,initial,initial);
+   interval.value=initial;
+   const apply=button('Изменить',()=>{
+    const choice=interval.value;
+    if(busy||opened||!canWrite||!Object.hasOwn(periods,choice)||choice===initial)return;
+    const box=el('div','gs22 gs-confirm');
+    box.append(el('strong','',(periods[initial]||initial)+' → '+periods[choice]),
+      el('p','','Настройка действует на все удалённые списки доменов и подсетей Podkop. Интервал подписок на серверы и ручные домены не изменятся.'));
+    confirmChange(box,'Частота обновления списков',settings['.name'],{values:{update_interval:choice}});
+   },'gs-btn gs-period');
+   interval.disabled=!canWrite;
+   interval.onchange=()=>{apply.disabled=!canWrite||interval.value===initial;};interval.onchange();
+   const opt=el('label','gs-frequency');opt.append(el('span','','Списки Podkop'),interval);
+   controls.append(opt,apply);
+  }
+  root.insertBefore(controls,tools);
+  async function checkIndex(){
+   if(!root.isConnected)return;
+   try{
+    if(!busy&&!opened&&!document.hidden){
+     const status=await cacheFile('status');
+     if(status.checked&&last!==status.checked){
+      const db=await cacheFile('catalog');
+      if(!root.isConnected||opened||busy||db.checked!==status.checked)return;
+      const next=liveEntries(data[1],db.catalog,sections,selected,entries);
+      const n=next.filter(e=>e.newItem).length;
+      entries=next;last=db.checked;
+      headline.textContent='Каталог · '+next.length+' · новых '+n;
+      render();
+     }
+     const stampText=last?'Проверен '+new Date(last*1000).toLocaleString('ru-RU',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}):'Встроенный каталог';
+     const overdue=Date.now()/1000-status.attempt>status.retry+300;
+     stamp.textContent=stampText+(overdue?' · проверь службу geosite-studio':status.error?' · сбой '+status.error+' · повтор через 10 мин':' · каждые 30 мин');
+     stamp.classList.toggle('gs-alert',!!status.error||overdue);
+    }
+   }catch(err){
+    stamp.textContent=last?'Оставлен последний каталог · проверь службу':'Встроенный каталог · ожидается синхронизация';
+    stamp.classList.add('gs-alert');
+   }finally{
+    if(root.isConnected&&!busy)setTimeout(checkIndex,last?30000:10000);
+   }
+  }
+  const groups=['Все','Новые','Избранное',linkedGroup,'Выбранные','Meta','Google','Игры','AI','Соцсети','Медиа','Категории','Варианты','Дополнения','Остальные'];
   function notify(t){notice.textContent=t;notice.hidden=!t;}
   function icon(e){
     const i=el('span','gs-icon');
@@ -181,6 +273,7 @@ return view.extend({
   }
   function matches(e){
    if(group==='Все')return true;
+   if(group==='Новые')return !!e.newItem;
    if(group==='Избранное')return favorites.has(e.id);
    if(group==='Выбранные')return selected.has(e.id);
    if(group===linkedGroup)return linked(e,active());
@@ -202,7 +295,7 @@ return view.extend({
     const row=el('div','gs-entry'+(checked?' gs-picked':''));
     const label=el('label','gs-main'),check=el('input');label.title=e.name+' · '+e.id;check.type='checkbox';check.checked=checked;check.disabled=busy||(!url&&!e.manual&&!on&&!checked);
     check.onchange=()=>{if(check.checked)selected.add(e.id);else selected.delete(e.id);render();};
-    const desc=el('span','gs-desc');desc.append(el('strong','',e.name),el('small','',e.id+'  ·  '+e.category));
+    const desc=el('span','gs-desc');desc.append(el('strong','',(e.newItem?'＋ ':'')+e.name),el('small','',e.id+'  ·  '+e.category));
     label.append(check,icon(e),desc);
     const badge=el('span','gs-badge'+(on?' gs-on':''),on?linkedGroup:e.manual?'Домены':e.isAI?'ITDog':!url?'Нет SRS':url.startsWith(sager)?'SagerNet':'MetaCubeX');
     const star=button(favorites.has(e.id)?'★':'☆',()=>{if(favorites.has(e.id))favorites.delete(e.id);else favorites.add(e.id);try{localStorage.setItem(favkey,JSON.stringify([...favorites]));}catch(err){}render();},'gs-star'+(favorites.has(e.id)?' gs-fav':''));
@@ -222,7 +315,7 @@ return view.extend({
     const t=el('div','gs-desc');t.append(el('strong','',e.name),el('small','',linked(e,s)?linkedGroup:e.manual?'Ручные домены':urlFor(e,p)?'К добавлению':'Нет SRS'));
     item.append(icon(e),t,x);tray.append(item);
    }panel.append(tray);
-   if(items.length===1){const u=items[0];const addr=el('textarea','gs-url');addr.readOnly=true;addr.rows=3;addr.value=u.manual?u.domains.join('\n'):array(s.remote_domain_lists).filter(v=>u.links.includes(norm(v))).join('\n')||urlFor(u,p)||'Нет ссылки у выбранного источника';addr.onclick=()=>addr.select();panel.append(addr);}
+   if(items.length===1){const u=items[0];const addr=el('textarea','gs-url');addr.readOnly=true;addr.rows=3;addr.value=u.manual?u.domains.join('\n'):array(s.remote_domain_lists).filter(v=>refs(u).includes(norm(v))).join('\n')||urlFor(u,p)||'Нет ссылки у выбранного источника';addr.onclick=()=>addr.select();panel.append(addr);}
    const pending=items.filter(e=>!linked(e,s)),remove=items.filter(e=>linked(e,s)&&!e.manual);
    const addBtn=button('Добавить в Podkop · '+pending.length,()=>preview(false),'gs-btn gs-primary');
    const rmBtn=button((experimental?'Убрать из правила · ':'Убрать из секции · ')+remove.length,()=>preview(true),'gs-btn gs-remove');
@@ -248,7 +341,11 @@ return view.extend({
    }
    for(const v of [...change.added,...change.domains,...change.deleted])rows.append(el('div','',(remove?'− ':'+ ')+v));
    box.append(rows,el('p','',experimental?'LuCI передаст изменения Podkop. Порядок правил и настройки серверов сохранятся. При совпадении применяется верхнее правило.':'LuCI применит изменения. При перезапуске Podkop соединения могут кратковременно прерваться. Проверь, что источники доступны с роутера.'));
-   const bar=el('div','gs-actions'),back=button('Отмена',()=>ui.hideModal()),ok=button('Сохранить и применить',async()=>{
+   confirmChange(box,remove?'Удаление списков':'Подключение списков',sid,change);
+  }
+  function confirmChange(box,title,sid,change){
+   opened=true;
+   const bar=el('div','gs-actions'),back=button('Отмена',()=>{opened=false;ui.hideModal();}),ok=button('Сохранить и применить',async()=>{
     if(busy)return;busy=true;ok.disabled=back.disabled=true;
     try{
      await requireClean();
@@ -266,11 +363,11 @@ return view.extend({
      await ui.changes.init();ui.hideModal();notify('Изменения переданы LuCI. После применения обнови страницу.');render();ui.changes.apply(true);
     }catch(err){ui.hideModal();notify((err.message||String(err))+' Для повтора обнови страницу.');render();}
    },'gs-btn gs-primary');
-   bar.append(back,ok);box.append(bar);ui.showModal(remove?'Удаление списков':'Подключение списков', [box]);
+   bar.append(back,ok);box.append(bar);ui.showModal(title,[box]);
   }
   find.oninput=()=>{page=0;render();list.scrollTop=0;};
   provider.onchange=()=>{notify('');render();};
   section.onchange=()=>{notify('');selected.clear();page=0;render();list.scrollTop=0;};
-  render();return root;
+  render();setTimeout(checkIndex,150);return root;
  }
 });

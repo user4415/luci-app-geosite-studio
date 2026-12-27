@@ -61,3 +61,11 @@
 .gs22.gs-confirm .gs-route{margin-inline:0}
 .gs22 .gs-panel>.gs-note{margin:10px 15px;font-size:13px}
 .gs22.gs-confirm strong{overflow-wrap:anywhere}
+
+.gs22 .gs-sync,.gs22 .gs-frequency{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.gs22 .gs-sync{margin-top:16px;padding:12px 15px;border:1px solid var(--edge);background:var(--card);border-radius:12px}
+.gs22 .gs-summary{flex:1 1 250px}
+.gs22 .gs-summary strong{color:var(--mint);font-size:14px}
+.gs22 .gs-summary .gs-alert{color:#ffd096}
+.gs22 .gs-frequency{color:var(--muted);font-size:13px;margin:0}
+.gs22 .gs-interval{width:auto;min-width:0;height:36px;margin:0;padding:4px 8px;color:var(--ink);background:#0b1422;border:1px solid #354760;border-radius:8px;appearance:auto}

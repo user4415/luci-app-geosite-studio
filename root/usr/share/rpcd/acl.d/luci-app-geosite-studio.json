@@ -1,1 +1,34 @@
-{"luci-app-geosite-studio":{"description":"Manage Podkop routing lists in GeoSite Studio","read":{"uci":["podkop"]},"write":{"uci":["podkop"]}}}
+{
+  "luci-app-geosite-studio": {
+    "description": "Manage Podkop routing lists in GeoSite Studio",
+    "read": {
+      "uci": [
+        "podkop"
+      ],
+      "ubus": {
+        "file": [
+          "read"
+        ]
+      },
+      "file": {
+        "/var/run/geosite-studio/catalog.json": [
+          "read"
+        ],
+        "/var/run/geosite-studio/status.json": [
+          "read"
+        ],
+        "/tmp/run/geosite-studio/catalog.json": [
+          "read"
+        ],
+        "/tmp/run/geosite-studio/status.json": [
+          "read"
+        ]
+      }
+    },
+    "write": {
+      "uci": [
+        "podkop"
+      ]
+    }
+  }
+}

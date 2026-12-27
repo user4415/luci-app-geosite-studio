@@ -31,3 +31,23 @@ assert(first([rows[0],{...rule,enabled:'0',only_devices:['test']},member,source]
 assert(first([{...rule,connection_type:'proxy'}]).route.ready);
 assert(routeTargets([{'.type':'settings',config_version:'3'},rule]).unknown);
 console.log('PASS: Podkop v2 and classic routes');
+
+const {liveEntries,linked,urlFor}=new Function('rpc',
+  code.split('return view.extend(')[0] + 'return {liveEntries,linked,urlFor};')({declare:()=>null});
+const availability=Object.fromEntries(catalog.filter(r=>!r[0].startsWith('custom:')).map(r=>[r[0],Number(r[3])+2*Number(r[4])]));
+const seed=catalog.map(parseRow);
+const db={...availability,'new-test-service':1,'new-test-service@ads':2,'pending-test-service':0};
+const withdrawn=parseRow(catalog.find(r=>r[0]==='steam'));
+delete db.steam;
+const live=liveEntries(catalog,db,[{remote_domain_lists:withdrawn.links}],new Set(),seed);
+const byName=id=>live.find(e=>e.id===id);
+assert.equal(live.filter(e=>e.newItem).length,3);
+assert(urlFor(byName('new-test-service'),'auto').endsWith('geosite-new-test-service.srs'));
+assert(urlFor(byName('new-test-service@ads'),'auto').includes('MetaCubeX'));
+assert(!urlFor(byName('pending-test-service'),'auto'));
+assert(!urlFor(byName('steam'),'auto'));
+assert(linked(byName('steam'),{remote_domain_lists:withdrawn.links}));
+assert(byName('custom:google-wallet').manual);
+assert.throws(()=>liveEntries(catalog,{...availability,'../../invalid':3},[],new Set(),seed));
+assert.throws(()=>liveEntries(catalog,{google:3},[],new Set(),seed));
+console.log('PASS: additions, withdrawn rules, manual lists, malformed index');

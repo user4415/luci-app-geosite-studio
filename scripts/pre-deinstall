@@ -1,0 +1,7 @@
+#!/bin/sh
+[ -z "${IPKG_INSTROOT:-}" ] || exit 0
+/etc/init.d/geosite-studio stop || :
+/etc/init.d/geosite-studio disable || :
+for name in status.json catalog.json pending.json tree.json; do rm -f "/var/run/geosite-studio/$name"; done
+rmdir /var/run/geosite-studio 2>/dev/null || :
+exit 0

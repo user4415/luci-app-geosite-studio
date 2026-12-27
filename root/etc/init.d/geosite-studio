@@ -1,0 +1,26 @@
+#!/bin/sh /etc/rc.common
+START=98
+STOP=10
+USE_PROCD=1
+
+start_service() {
+    local dir=/var/run/geosite-studio
+    mkdir -p "$dir" || return 1
+    chmod 700 "$dir" || return 1
+    procd_open_instance
+    procd_set_param command /bin/sh -c '
+        cd /var/run/geosite-studio || exit 1
+        umask 077
+        ulimit -f 4096 || exit 1
+        while :; do
+            if /usr/bin/ucode /usr/libexec/geosite-catalog.uc; then
+                delay=1800
+            else
+                delay=600
+            fi
+            sleep "$delay"
+        done'
+    procd_set_param respawn 300 30 3
+    procd_set_param stderr 1
+    procd_close_instance
+}
